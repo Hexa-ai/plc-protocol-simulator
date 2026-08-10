@@ -343,6 +343,7 @@ PAGE = """<!doctype html>
   <button id="btn_cancel" style="display:none"
           onclick="toggleSelect(false)">Annuler</button>
   <span class="grow"></span>
+  <button onclick="openNmea()">Phrases NMEA</button>
   <button onclick="window.open('/api/telegraf','_blank')">Config Telegraf</button>
   <button onclick="saveCfg()">Enregistrer maintenant</button>
   <span id="saved" class="sub"></span>
@@ -387,12 +388,51 @@ PAGE = """<!doctype html>
       <label><input type="checkbox" id="f_opcua" checked> OPC UA</label>
       <label><input type="checkbox" id="f_bacnet" checked> BACnet</label>
       <label><input type="checkbox" id="f_s7" checked> S7</label>
+      <label><input type="checkbox" id="f_nmea" checked> NMEA</label>
     </div></div>
     <div class="err" id="f_err"></div>
   </div>
   <div class="dlg-foot">
     <button onclick="document.getElementById('dlg').close()">Annuler</button>
     <button class="primary" onclick="submitAdd()">Ajouter</button>
+  </div>
+</dialog>
+
+<dialog id="dlg_nmea">
+  <div class="dlg-head"><h3>Phrases NMEA 0183</h3></div>
+  <div class="dlg-body">
+    <div class="field"><label>Identifiant d'emetteur</label>
+      <input id="n_talker" maxlength="2" style="width:5rem"
+             oninput="previewNmea()" title="2 lettres : II, GP, SD, HC..."></div>
+    <div class="field"><label>Cadence (ms)</label>
+      <input id="n_interval" style="width:7rem"></div>
+
+    <h4 style="margin:1rem 0 .3rem;font-size:.72rem;text-transform:uppercase;
+               letter-spacing:.06em;color:var(--dim)">Positions mobiles
+      <button class="mini" style="float:right" onclick="addPos()">+ ajouter</button></h4>
+    <p class="hint" style="margin:0 0 .4rem">Chaque mobile emet ses phrases de
+      navigation et fournit <code>{nom_lat}</code>, <code>{nom_lon}</code>,
+      <code>{nom_speed}</code>, <code>{nom_course}</code>… aux phrases libres.
+      Propre au NMEA : non publie sur les autres protocoles.</p>
+    <div id="n_positions"></div>
+
+    <h4 style="margin:1rem 0 .3rem;font-size:.72rem;text-transform:uppercase;
+               letter-spacing:.06em;color:var(--dim)">Phrases libres</h4>
+    <p class="hint" style="margin:0 0 .4rem">Une phrase par ligne, sans le
+      <code>$</code> ni la somme de controle (ajoutes automatiquement).
+      Variables disponibles : <span id="n_vars"></span></p>
+    <textarea id="n_sentences" rows="5" style="width:100%;font-family:var(--mono)"
+              oninput="previewNmea()"
+              placeholder="GPRMC,{time},A,4807.038,N,00131.000,E,{vitesse},{cap},{date},,,A"></textarea>
+
+    <h4 style="margin:1rem 0 .3rem;font-size:.72rem;text-transform:uppercase;
+               letter-spacing:.06em;color:var(--dim)">Apercu du flux reel</h4>
+    <pre id="n_preview" style="max-height:14rem;overflow:auto">...</pre>
+    <div class="err" id="n_err"></div>
+  </div>
+  <div class="dlg-foot">
+    <button onclick="document.getElementById('dlg_nmea').close()">Annuler</button>
+    <button class="primary" onclick="saveNmea()">Appliquer</button>
   </div>
 </dialog>
 
@@ -509,7 +549,7 @@ function telegrafSnippet(t, mb) {
 
 function detailHtml(t, srv) {
   const mb = srv.modbus || {}, ua = srv.opcua || {}, bn = srv.bacnet || {},
-        s7 = srv.s7 || {};
+        s7 = srv.s7 || {}, nm = srv.nmea || {};
   const hostname = location.hostname;
   const mbHost = (!mb.host || mb.host === '0.0.0.0') ? hostname : mb.host;
   const endpoint = (ua.endpoint || '').replace('0.0.0.0', hostname);
@@ -581,6 +621,20 @@ function detailHtml(t, srv) {
     + '<button class="mini" onclick="copySnip(event,\\'' + id + '\\')">copier</button>'
     + '<pre id="' + id + '">' + esc(texte) + '</pre></div>';
 
+  let nmBlock = '<dl><dt class="muted">non publie</dt><dd></dd></dl>';
+  if (t.nmea && nm.port) {
+    const nmHost = (!nm.host || nm.host === '0.0.0.0') ? hostname : nm.host;
+    nmBlock = '<dl>'
+      + '<dt>adresse</dt><dd>' + nmHost + ':' + nm.port + '</dd>'
+      + '<dt>phrase</dt><dd>' + nm.talker + 'XDR</dd>'
+      + '<dt>type capteur</dt><dd>' + (t.nmea_type || '?') + '</dd>'
+      + '<dt>unite</dt><dd>' + (t.nmea_unit || '<span class="muted">aucune</span>') + '</dd>'
+      + '<dt>nom capteur</dt><dd>' + esc(t.nmea_id || t.name) + '</dd>'
+      + '<dt>cadence</dt><dd>' + nm.interval_ms + ' ms</dd>'
+      + '<dt>ecriture</dt><dd>impossible (flux sortant)</dd>'
+      + '</dl>';
+  }
+
   return '<td class="sel-cell"></td><td></td><td colspan="6"><div class="grid">'
     + '<div class="panel"><h4>Generateur — ' + esc(t.generator_type) + '</h4><dl>'
       + params + '</dl></div>'
@@ -588,6 +642,7 @@ function detailHtml(t, srv) {
     + '<div class="panel"><h4>OPC UA</h4>' + uaBlock + '</div>'
     + '<div class="panel"><h4>BACnet/IP</h4>' + bnBlock + '</div>'
     + '<div class="panel"><h4>S7comm</h4>' + s7Block + '</div>'
+    + '<div class="panel"><h4>NMEA 0183</h4>' + nmBlock + '</div>'
     + '</div>'
     + '<div class="snips">'
     + snip('Telegraf — Modbus', 'sn_mb_' + t.name, telegrafSnippet(t, mb))
@@ -698,6 +753,9 @@ function renderEndpoints(srv) {
   if (srv.s7) eps.push(['S7comm',
       sub(srv.s7.host) + ':' + srv.s7.port + '  ·  DB' + srv.s7.db_number
       + '  ·  rack ' + srv.s7.rack + '/' + srv.s7.slot]);
+  if (srv.nmea) eps.push(['NMEA 0183',
+      sub(srv.nmea.host) + ':' + srv.nmea.port + '  ·  ' + srv.nmea.talker + 'XDR'
+      + '  ·  ' + srv.nmea.clients + ' client(s)']);
   const html = eps.map(([n, v]) =>
       '<div class="ep"><b>' + n + '</b><span>' + esc(v) + '</span></div>').join('');
   const box = document.getElementById('endpoints');
@@ -810,6 +868,138 @@ async function saveCfg() {
   setTimeout(() => el.textContent = '', 6000);
 }
 
+// ---- reglage des phrases NMEA -------------------------------------------
+let nmeaTimer = null, nmeaModes = [], nmeaNav = [], positions = [];
+
+function posRow(p, i) {
+  const opt = (liste, val) => liste.map(v =>
+    '<option' + (v === val ? ' selected' : '') + '>' + v + '</option>').join('');
+  const coche = nmeaNav.map(s =>
+    '<label style="margin-right:.5rem;font-size:.75rem"><input type="checkbox"'
+    + (p.sentences.includes(s) ? ' checked' : '')
+    + ' onchange="editPos(' + i + ',\\'sentences\\',this)"> ' + s + '</label>').join('');
+  return '<div class="panel" style="margin-bottom:.5rem">'
+    + '<div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.4rem">'
+    + '<input value="' + esc(p.name) + '" style="flex:1" placeholder="nom"'
+    + ' onchange="editPos(' + i + ',\\'name\\',this)">'
+    + '<button class="mini danger" onclick="delPos(' + i + ')">supprimer</button></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:.35rem">'
+    + '<label class="hint">latitude<input value="' + p.lat + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'lat\\',this)"></label>'
+    + '<label class="hint">longitude<input value="' + p.lon + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'lon\\',this)"></label>'
+    + '<label class="hint">vitesse (noeuds)<input value="' + p.speed + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'speed\\',this)"></label>'
+    + '<label class="hint">cap (deg)<input value="' + p.course + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'course\\',this)"></label>'
+    + '<label class="hint">deplacement<select style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'mode\\',this)">' + opt(nmeaModes, p.mode) + '</select></label>'
+    + '<label class="hint">rayon (m)<input value="' + p.radius + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'radius\\',this)"></label>'
+    + '<label class="hint">altitude (m)<input value="' + p.altitude + '" style="width:100%"'
+    + ' onchange="editPos(' + i + ',\\'altitude\\',this)"></label>'
+    + '<label class="hint">emetteur<input value="' + esc(p.talker) + '" maxlength="2"'
+    + ' style="width:100%" onchange="editPos(' + i + ',\\'talker\\',this)"></label>'
+    + '</div><div style="margin-top:.4rem">' + coche + '</div>'
+    + (p.lat_now !== undefined
+        ? '<div class="hint" style="margin-top:.3rem">position actuelle : '
+          + p.lat_now + ', ' + p.lon_now + ' — cap ' + p.course_now + '°</div>' : '')
+    + '</div>';
+}
+
+function renderPositions() {
+  document.getElementById('n_positions').innerHTML =
+    positions.length ? positions.map(posRow).join('')
+                     : '<p class="hint">aucun mobile</p>';
+}
+
+function editPos(i, champ, el) {
+  if (champ === 'sentences') {
+    const s = el.parentElement.textContent.trim();
+    if (el.checked) { if (!positions[i].sentences.includes(s)) positions[i].sentences.push(s); }
+    else positions[i].sentences = positions[i].sentences.filter(x => x !== s);
+  } else if (champ === 'name' || champ === 'mode' || champ === 'talker') {
+    positions[i][champ] = el.value;
+  } else {
+    positions[i][champ] = parseFloat(el.value) || 0;
+  }
+  previewNmea();
+}
+
+function addPos() {
+  positions.push({name: 'mobile' + (positions.length + 1), lat: 48.1173,
+                  lon: -1.6778, speed: 5, course: 90, mode: 'line', radius: 200,
+                  altitude: 0, talker: 'GP', sentences: ['GGA', 'RMC', 'VTG']});
+  renderPositions(); previewNmea();
+}
+
+function delPos(i) { positions.splice(i, 1); renderPositions(); previewNmea(); }
+
+async function openNmea() {
+  document.getElementById('n_err').textContent = '';
+  try {
+    const s = await (await fetch('/api/nmea')).json();
+    document.getElementById('n_talker').value = s.talker;
+    document.getElementById('n_interval').value = s.interval_ms;
+    document.getElementById('n_sentences').value = (s.sentences || []).join('\\n');
+    nmeaModes = s.modes || []; nmeaNav = s.nav_sentences || [];
+    positions = JSON.parse(JSON.stringify(s.positions || []));
+    renderPositions();
+    document.getElementById('n_vars').innerHTML =
+      s.variables.map(v => '<code>{' + esc(v) + '}</code>').join(', ');
+    renderPreview(s);
+    document.getElementById('dlg_nmea').showModal();
+  } catch (e) {
+    alert('Serveur NMEA indisponible : ' + e.message);
+  }
+}
+
+function renderPreview(s) {
+  const lignes = [];
+  for (const p of s.xdr) lignes.push(p);
+  for (const p of (s.nav || [])) lignes.push(p);
+  for (const l of s.libres) {
+    if (l.erreur && !l.phrase) lignes.push('!! ' + l.modele + '   -> ' + l.erreur);
+    else if (l.erreur) lignes.push(l.phrase + '   !! ' + l.erreur);
+    else lignes.push(l.phrase);
+  }
+  const box = document.getElementById('n_preview');
+  box.textContent = lignes.join('\\n') || '(aucune phrase)';
+  const souci = s.libres.some(l => l.erreur);
+  document.getElementById('n_err').textContent = souci
+    ? 'Les lignes marquees !! sont invalides : corrige-les avant d\\'appliquer.' : '';
+}
+
+function previewNmea() {
+  clearTimeout(nmeaTimer);
+  nmeaTimer = setTimeout(async () => {
+    try {
+      const s = await post('/api/nmea/preview', {
+        sentences: document.getElementById('n_sentences').value,
+        talker: document.getElementById('n_talker').value.toUpperCase(),
+        positions: positions,
+      });
+      renderPreview(s);
+      document.getElementById('n_vars').innerHTML =
+        s.variables.map(v => '<code>{' + esc(v) + '}</code>').join(', ');
+    } catch (e) { document.getElementById('n_err').textContent = e.message; }
+  }, 250);
+}
+
+async function saveNmea() {
+  const err = document.getElementById('n_err');
+  try {
+    await post('/api/nmea', {
+      talker: document.getElementById('n_talker').value,
+      interval_ms: document.getElementById('n_interval').value,
+      sentences: document.getElementById('n_sentences').value,
+      positions: positions,
+    });
+    document.getElementById('dlg_nmea').close();
+    refresh();
+  } catch (e) { err.textContent = e.message; }
+}
+
 // ---- formulaire d'ajout --------------------------------------------------
 function openAdd() {
   document.getElementById('f_err').textContent = '';
@@ -894,6 +1084,7 @@ async function submitAdd() {
     opcua: document.getElementById('f_opcua').checked,
     bacnet: document.getElementById('f_bacnet').checked,
     s7: document.getElementById('f_s7').checked,
+    nmea: document.getElementById('f_nmea').checked,
   };
   if (addr !== '') spec.address = parseInt(addr, 10);
   try {
@@ -958,6 +1149,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "generators": generators.catalog(),
                 "dtypes": list(REGISTERS.keys()),
             })
+        elif self.path.startswith("/api/nmea"):
+            try:
+                self._json(200, self.engine.nmea_state())
+            except KeyError as exc:
+                self._json(404, {"error": str(exc).strip("'")})
         elif self.path.startswith("/api/telegraf"):
             text = telegraf_config(self.engine.snapshot())
             self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
@@ -985,6 +1181,12 @@ class _Handler(BaseHTTPRequestHandler):
                 result = self.engine.add_tag(body)
             elif self.path.startswith("/api/remove"):
                 result = self.engine.remove_tag(name)
+            elif self.path.startswith("/api/nmea/preview"):
+                result = self.engine.nmea_state(
+                    modeles=body.get("sentences"), talker=body.get("talker"),
+                    positions=body.get("positions"))
+            elif self.path.startswith("/api/nmea"):
+                result = self.engine.set_nmea(body)
             elif self.path.startswith("/api/save"):
                 result = {"path": self.engine.save()}
             else:

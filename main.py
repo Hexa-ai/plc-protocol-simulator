@@ -100,6 +100,10 @@ async def run(args) -> int:
         cfg.s7.port = args.s7_port
     if args.no_s7:
         cfg.s7.enabled = False
+    if args.nmea_port:
+        cfg.nmea.port = args.nmea_port
+    if args.no_nmea:
+        cfg.nmea.enabled = False
     if args.no_web:
         cfg.web.enabled = False
 
@@ -121,6 +125,9 @@ async def run(args) -> int:
     if cfg.s7.enabled:
         from simulator.s7_sink import S7Sink
         engine.sinks.append(S7Sink(cfg.s7))
+    if cfg.nmea.enabled:
+        from simulator.nmea_sink import NmeaSink
+        engine.sinks.append(NmeaSink(cfg.nmea))
 
     for sink in engine.sinks:
         try:
@@ -150,6 +157,9 @@ async def run(args) -> int:
         if bacnet_info.get("all_interfaces"):
             print(f"  BACnet/IP   {ip}:{cfg.bacnet.port} UDP  "
                   f"(device id {cfg.bacnet.device_id})")
+        if cfg.nmea.enabled:
+            print(f"  NMEA 0183   {ip}:{cfg.nmea.port}  "
+                  f"(flux texte, {round(1000 / max(cfg.nmea.interval_ms, 1), 2)} Hz)")
         if cfg.web.enabled:
             print(f"  IHM web     http://{ip}:{cfg.web.port}")
     if cfg.bacnet.enabled and not bacnet_info.get("all_interfaces"):
@@ -180,12 +190,14 @@ def main() -> int:
     p.add_argument("--bacnet-port", type=int)
     p.add_argument("--bacnet-host", help="IP de la carte reseau pour BACnet/IP")
     p.add_argument("--s7-port", type=int)
+    p.add_argument("--nmea-port", type=int)
     p.add_argument("--web-port", type=int)
     p.add_argument("--scan-ms", type=int, help="periode de rafraichissement en ms")
     p.add_argument("--no-modbus", action="store_true")
     p.add_argument("--no-opcua", action="store_true")
     p.add_argument("--no-bacnet", action="store_true")
     p.add_argument("--no-s7", action="store_true")
+    p.add_argument("--no-nmea", action="store_true")
     p.add_argument("--no-web", action="store_true")
     p.add_argument("--list", action="store_true", help="affiche la table d'adressage puis quitte")
     p.add_argument("-v", "--verbose", action="store_true")

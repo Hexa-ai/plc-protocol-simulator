@@ -6,7 +6,7 @@ import os
 import shutil
 import struct
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -50,6 +50,11 @@ class TagConfig:
     s7: bool = True
     s7_offset: Optional[int] = None         # offset en octets dans le DB S7
     s7_bit: Optional[int] = None            # numero de bit (booleens uniquement)
+    nmea: bool = True
+    nmea_type: str = ""     # lettre du type de capteur XDR (C, P, D, U...) ;
+                            # deduite de l'unite si vide
+    nmea_unit: str = ""     # lettre d'unite XDR ; deduite de l'unite si vide
+    nmea_id: str = ""       # nom du capteur dans la phrase ; nom du tag si vide
 
     def __post_init__(self):
         if self.dtype not in REGISTERS:
@@ -65,6 +70,40 @@ class TagConfig:
     @property
     def word_count(self) -> int:
         return REGISTERS[self.dtype]
+
+
+# unite du tag -> (type de capteur XDR, unite XDR) pour le NMEA 0183
+NMEA_UNITS: Dict[str, Tuple[str, str]] = {
+    "degc": ("C", "C"), "°c": ("C", "C"), "c": ("C", "C"),
+    "k": ("C", "K"), "degf": ("C", "F"), "°f": ("C", "F"),
+    "bar": ("P", "B"), "bars": ("P", "B"), "mbar": ("P", "B"),
+    "pa": ("P", "P"), "kpa": ("P", "P"), "hpa": ("P", "P"),
+    "%": ("H", "P"), "pct": ("H", "P"),
+    "v": ("U", "V"), "volt": ("U", "V"), "volts": ("U", "V"),
+    "a": ("I", "A"), "amp": ("I", "A"), "ma": ("I", "A"),
+    "hz": ("F", "H"),
+    "rpm": ("T", "R"), "tr/min": ("T", "R"),
+    "m": ("D", "M"), "metre": ("D", "M"), "metres": ("D", "M"),
+    "deg": ("A", "D"), "°": ("A", "D"),
+    "l/s": ("R", "I"), "l/min": ("R", "I"),
+    "m3": ("V", "M"),
+}
+
+
+def nmea_transducer(cfg: "TagConfig") -> Tuple[str, str]:
+    """Type et unite XDR d'un tag, deduits de son unite si non imposes.
+
+    'G' (generique) et une unite vide sont le repli quand l'unite du tag n'a
+    pas d'equivalent normalise : la phrase reste valide et lisible.
+    """
+    if cfg.nmea_type:
+        return cfg.nmea_type[:1].upper(), (cfg.nmea_unit or "")[:1].upper()
+    if cfg.dtype == "bool":
+        return "S", ""          # S = contact / interrupteur, valeur 0 ou 1
+    typ, unite = NMEA_UNITS.get((cfg.unit or "").strip().lower(), ("G", ""))
+    if cfg.nmea_unit:
+        unite = cfg.nmea_unit[:1].upper()
+    return typ, unite
 
 
 @dataclass
@@ -125,6 +164,26 @@ class S7Config:
 
 
 @dataclass
+class NmeaConfig:
+    """Diffusion NMEA 0183 sur TCP : flux texte, sens serveur -> client."""
+
+    enabled: bool = True
+    host: str = "0.0.0.0"
+    port: int = 10110           # port usuel du NMEA sur TCP
+    interval_ms: int = 1000     # cadence d'emission (1 Hz par defaut)
+    talker: str = "II"          # identifiant d'emetteur des phrases XDR
+    max_clients: int = 20
+    # Mobiles simules : chaque entree produit une position qui evolue et les
+    # phrases de navigation correspondantes. Propre au NMEA : ces positions
+    # ne sont pas publiees en Modbus, OPC UA, BACnet ni S7.
+    positions: List[Dict[str, Any]] = field(default_factory=list)
+    # Phrases libres emises en plus des XDR. Le corps est ecrit sans le '$'
+    # ni la somme de controle, qui sont ajoutes automatiquement. On peut y
+    # inserer {nom_du_tag}, {time} (hhmmss.ss UTC) et {date} (jjmmaa).
+    sentences: List[str] = field(default_factory=list)
+
+
+@dataclass
 class WebConfig:
     enabled: bool = True
     host: str = "0.0.0.0"
@@ -141,6 +200,7 @@ class AppConfig:
     opcua: OpcuaConfig = field(default_factory=OpcuaConfig)
     bacnet: BacnetConfig = field(default_factory=BacnetConfig)
     s7: S7Config = field(default_factory=S7Config)
+    nmea: NmeaConfig = field(default_factory=NmeaConfig)
     web: WebConfig = field(default_factory=WebConfig)
 
 
@@ -269,6 +329,7 @@ def load_config(path: str) -> AppConfig:
         opcua=_section(raw, "opcua", OpcuaConfig),
         bacnet=_section(raw, "bacnet", BacnetConfig),
         s7=_section(raw, "s7", S7Config),
+        nmea=_section(raw, "nmea", NmeaConfig),
         web=_section(raw, "web", WebConfig),
     )
     allocate_addresses(cfg.tags)
@@ -317,6 +378,7 @@ def save_config(path: str, cfg: AppConfig, tag_specs: List[Dict[str, Any]]) -> s
         "opcua": asdict(cfg.opcua),
         "bacnet": asdict(cfg.bacnet),
         "s7": asdict(cfg.s7),
+        "nmea": asdict(cfg.nmea),
         "web": asdict(cfg.web),
         "tags": tag_specs,
     }

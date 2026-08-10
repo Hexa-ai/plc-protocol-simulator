@@ -17,6 +17,7 @@ from .config import (
     allocate_one,
     check_free,
     coerce,
+    nmea_transducer,
     save_config,
 )
 
@@ -75,6 +76,10 @@ class Tag:
             "s7": self.cfg.s7,
             "s7_offset": self.cfg.s7_offset,
             "s7_bit": self.cfg.s7_bit,
+            "nmea": self.cfg.nmea,
+            "nmea_type": nmea_transducer(self.cfg)[0],
+            "nmea_unit": nmea_transducer(self.cfg)[1],
+            "nmea_id": self.cfg.nmea_id or self.name,
             "address": self.cfg.address,
             "area": "coil" if self.cfg.is_bool else "holding",
             "words": self.cfg.word_count,
@@ -108,6 +113,11 @@ class Tag:
             spec["bacnet"] = False
         if not self.cfg.s7:
             spec["s7"] = False
+        if not self.cfg.nmea:
+            spec["nmea"] = False
+        for champ in ("nmea_type", "nmea_unit", "nmea_id"):
+            if getattr(self.cfg, champ):
+                spec[champ] = getattr(self.cfg, champ)
         if self.cfg.address is not None:
             spec["address"] = self.cfg.address
         if self.cfg.bacnet_instance is not None:
@@ -235,6 +245,95 @@ class Engine:
         log.info("Tag supprime : %s", name)
         self.mark_dirty()
         return {"removed": name}
+
+    # -- reglage des phrases NMEA -----------------------------------------
+    def sink(self, name: str):
+        return next((s for s in self.sinks if s.name == name), None)
+
+    def nmea_state(self, modeles=None, talker=None, positions=None) -> Dict[str, Any]:
+        """Configuration NMEA courante et apercu des phrases emises."""
+        sink = self.sink("nmea")
+        if sink is None:
+            raise KeyError("le serveur NMEA est desactive")
+        # l'IHM peut envoyer un texte multiligne aussi bien qu'une liste
+        if isinstance(modeles, str):
+            modeles = modeles.splitlines()
+        mobiles = sink.build_positions(positions) if positions is not None else None
+        with self.lock:
+            tags = [t for t in self.tags if t.cfg.nmea]
+        apercu = sink.preview(tags, modeles, talker, mobiles)
+        from .nmea_position import MODES, PHRASES
+        return {
+            "talker": self.cfg.nmea.talker,
+            "interval_ms": self.cfg.nmea.interval_ms,
+            "port": self.cfg.nmea.port,
+            "sentences": list(self.cfg.nmea.sentences),
+            "modes": list(MODES),
+            "nav_sentences": list(PHRASES),
+            **apercu,
+        }
+
+    def set_nmea(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Applique un nouveau reglage des phrases NMEA."""
+        sink = self.sink("nmea")
+        if sink is None:
+            raise KeyError("le serveur NMEA est desactive")
+        cfg = self.cfg.nmea
+
+        if "talker" in data:
+            talker = str(data["talker"] or "").strip().upper()
+            if not (len(talker) == 2 and talker.isalpha()):
+                raise ValueError(
+                    "L'identifiant d'emetteur doit faire 2 lettres (ex. II, GP, SD)")
+            cfg.talker = talker
+
+        if "interval_ms" in data:
+            try:
+                interval = int(data["interval_ms"])
+            except (TypeError, ValueError):
+                raise ValueError("La cadence doit etre un nombre de millisecondes")
+            if not 50 <= interval <= 600000:
+                raise ValueError("La cadence doit etre comprise entre 50 et 600000 ms")
+            cfg.interval_ms = interval
+
+        if "positions" in data:
+            brut = data["positions"]
+            if not isinstance(brut, list):
+                raise ValueError("Les positions doivent etre une liste")
+            # On construit d'abord : si une position est invalide, rien n'est
+            # applique et le mobile en service continue de tourner.
+            mobiles = sink.build_positions(brut)
+            anciens = {m.name: m for m in sink.positions}
+            for mobile in mobiles:
+                # un mobile deja en route garde sa position courante
+                if mobile.name in anciens and mobile.to_spec() == anciens[mobile.name].to_spec():
+                    mobiles[mobiles.index(mobile)] = anciens[mobile.name]
+            sink.positions = mobiles
+            cfg.positions = [m.to_spec() for m in mobiles]
+
+        if "sentences" in data:
+            brut = data["sentences"]
+            if isinstance(brut, str):
+                brut = brut.splitlines()
+            if not isinstance(brut, list):
+                raise ValueError("Les phrases doivent etre une liste ou un texte")
+            phrases = [str(p).strip() for p in brut if str(p).strip()]
+            # On refuse d'enregistrer une phrase qui ne peut pas etre rendue :
+            # elle serait silencieusement absente du flux.
+            with self.lock:
+                tags = [t for t in self.tags if t.cfg.nmea]
+            valeurs = sink.variables(tags)
+            for phrase in phrases:
+                texte, erreur = sink.render(phrase, valeurs)
+                if erreur and not texte:
+                    raise ValueError(f"« {phrase} » : {erreur}")
+            cfg.sentences = phrases
+
+        sink._signales.clear()
+        log.info("Phrases NMEA mises a jour : %s phrase(s), talker %s, %s ms",
+                 len(cfg.sentences), cfg.talker, cfg.interval_ms)
+        self.mark_dirty()
+        return self.nmea_state()
 
     def export_tags(self) -> List[Dict[str, Any]]:
         with self.lock:

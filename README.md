@@ -1,11 +1,11 @@
-# Simulateur de valeurs fictives → Modbus TCP / OPC UA / BACnet/IP / S7
+# Simulateur de valeurs fictives → Modbus / OPC UA / BACnet / S7 / NMEA 0183
 
 Génère des valeurs simulées (booléens, entiers, réels) selon des formes
 paramétrables — sinusoïde, rampe, triangle, créneau, aléatoire, séquence,
-formule, valeur manuelle — et les publie **en même temps** sur quatre serveurs :
-**Modbus TCP**, **OPC UA**, **BACnet/IP** et **S7comm** (le PC se fait passer
-pour un automate Siemens). Accessibles depuis le réseau par n'importe quel
-automate, superviseur ou appareil de test.
+formule, valeur manuelle — et les publie **en même temps** sur cinq serveurs :
+**Modbus TCP**, **OPC UA**, **BACnet/IP**, **S7comm** (le PC se fait passer
+pour un automate Siemens) et **NMEA 0183 sur TCP**. Accessibles depuis le
+réseau par n'importe quel automate, superviseur ou appareil de test.
 
 Une IHM web permet de suivre les valeurs en direct, de forcer manuellement
 n'importe quel tag, d'ajouter ou supprimer des variables à chaud et de consulter
@@ -25,7 +25,7 @@ winget install --id Python.Python.3.12 -e
 Fermer puis rouvrir le terminal, sinon `python` reste introuvable. Puis :
 
 ```bash
-cd "C:\Users\Theo user\Desktop\DataTest"; python -m pip install -r requirements.txt
+cd "C:\Users\Theo user\Desktop\plc-protocol-simulator"; python -m pip install -r requirements.txt
 ```
 
 > Windows PowerShell 5.1 ne connaît pas l'opérateur `&&` : enchaîner les
@@ -44,14 +44,19 @@ Au démarrage, le programme affiche la table d'adressage complète et les
 adresses réseau sur lesquelles les serveurs répondent :
 
 ```
-TAG                      TYPE      MODBUS                 OPC UA                       GENERATEUR
-temperature              float32   holding 0-1 (FC3/FC16) ns=2;s=Simulation.temperature sine
-marche_pompe             bool      coil 0 (FC1/FC5)       ns=2;s=Simulation.marche_pompe toggle
+TAG                      TYPE      MODBUS                 S7               BACNET       GENERATEUR
+temperature              float32   holding 0-1 (FC3/FC16) DB1.R16          AV 1         sine
+marche_pompe             bool      coil 0 (FC1/FC5)       DB1.X0.0         BV 1         toggle
 ...
+
+OPC UA : ns=2;s=Simulation.<nom du tag> pour chaque tag
 
 Accessible depuis le reseau aux adresses :
   Modbus TCP  192.168.1.42:502  (unit id 1)
   OPC UA      opc.tcp://192.168.1.42:4840/freeopcua/server/
+  S7comm      192.168.1.42:102  (rack 0, slot 1, DB1)
+  BACnet/IP   192.168.1.42:47808 UDP  (device id 599)
+  NMEA 0183   192.168.1.42:10110  (flux texte, 1.0 Hz)
   IHM web     http://192.168.1.42:8080
 ```
 
@@ -66,8 +71,9 @@ Options utiles :
 | `--bacnet-port 47809` | change le port BACnet/IP |
 | `--bacnet-host 192.168.1.10` | force l'interface réseau utilisée par BACnet |
 | `--s7-port 1102` | change le port S7 |
+| `--nmea-port 10111` | change le port NMEA |
 | `--scan-ms 100` | accélère le rafraîchissement |
-| `--no-modbus` / `--no-opcua` / `--no-bacnet` / `--no-s7` / `--no-web` | désactive un serveur |
+| `--no-modbus` / `--no-opcua` / `--no-bacnet` / `--no-s7` / `--no-nmea` / `--no-web` | désactive un serveur |
 | `-v` | logs détaillés |
 
 ## 3. Rendre les valeurs lisibles depuis un autre appareil
@@ -92,6 +98,10 @@ New-NetFirewallRule -DisplayName "Simulateur S7comm" -Direction Inbound -Protoco
 ```
 
 ```powershell
+New-NetFirewallRule -DisplayName "Simulateur NMEA 0183" -Direction Inbound -Protocol TCP -LocalPort 10110 -Action Allow
+```
+
+```powershell
 New-NetFirewallRule -DisplayName "Simulateur IHM web" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
 ```
 
@@ -107,6 +117,7 @@ L'appareil distant se connecte ensuite sur :
 | OPC UA | `opc.tcp://IP_DU_PC:4840/freeopcua/server/`, anonyme |
 | BACnet/IP | `IP_DU_PC:47808` (UDP), device id 599 |
 | S7comm | `IP_DU_PC:102`, rack 0 / slot 1, DB1 |
+| NMEA 0183 | `IP_DU_PC:10110`, flux texte sortant |
 
 Pour vérifier depuis le PC lui-même ou depuis une autre machine :
 
@@ -135,9 +146,12 @@ Tout se passe dans `config.yaml`. Un tag minimal :
 | `address` | adresse Modbus imposée ; sinon attribuée automatiquement |
 | `scale` | multiplicateur (ex. `100` pour transmettre 23,45 °C en entier 2345) |
 | `deadband` | variation minimale avant publication |
-| `writable` | autorise l'écriture par un client Modbus/OPC UA (défaut : oui) |
-| `modbus` / `opcua` | mettre `false` pour exclure le tag d'un protocole |
-| `description`, `unit` | affichés dans l'IHM et dans la description OPC UA |
+| `writable` | autorise l'écriture par un client Modbus / OPC UA / BACnet / S7 (défaut : oui) |
+| `modbus` / `opcua` / `bacnet` / `s7` / `nmea` | mettre `false` pour exclure le tag d'un protocole |
+| `bacnet_instance` | numéro d'instance BACnet imposé |
+| `s7_offset`, `s7_bit` | position imposée dans le DB S7 |
+| `nmea_type`, `nmea_unit`, `nmea_id` | type de capteur, unité et nom dans les phrases NMEA |
+| `description`, `unit` | affichés dans l'IHM, dans la description OPC UA et pour déduire le type NMEA |
 
 ### Générateurs numériques
 
@@ -190,7 +204,7 @@ disponibles : `t` (secondes depuis le démarrage), `dt`, le module `math`, et
 
 `http://localhost:8080` — la table se rafraîchit toutes les 500 ms.
 
-En haut de page, un bandeau rappelle les **points de connexion des quatre
+En haut de page, un bandeau rappelle les **points de connexion des cinq
 serveurs** (adresse, port, unit id / device id / DB), calculés avec le nom
 d'hôte par lequel tu consultes la page : depuis un autre poste, les adresses
 affichées sont directement utilisables. À droite, un voyant indique si le
@@ -314,6 +328,9 @@ curl -X POST http://localhost:8080/api/set -H "Content-Type: application/json" -
    | `GET /api/state` | état complet (tags + infos serveurs) |
    | `GET /api/catalog` | générateurs disponibles et leurs paramètres |
    | `GET /api/telegraf` | config Telegraf générée |
+   | `GET /api/nmea` | réglage NMEA courant + aperçu des phrases |
+   | `POST /api/nmea` | `{talker, interval_ms, sentences}` — applique et enregistre |
+   | `POST /api/nmea/preview` | rend les phrases sans rien modifier |
    | `POST /api/set` | `{name, value}` — écrit ou force une valeur |
    | `POST /api/toggle` | `{name}` — bascule un booléen |
    | `POST /api/release` | `{name}` — annule un forçage |
@@ -372,7 +389,161 @@ découverte.
 l'Ethernet. Il faudrait un adaptateur USB↔RS-485 sur le PC et un câblage
 dédié — voir la fin du README.
 
-## 8. Correspondance S7comm
+## 8. Correspondance NMEA 0183
+
+Le simulateur diffuse un flux texte sur TCP, port **10110** (l'usage courant
+pour le NMEA sur TCP). C'est un flux **à sens unique** : la norme NMEA 0183 ne
+prévoit pas d'écriture depuis le client, contrairement aux quatre autres
+protocoles. Plusieurs clients peuvent lire simultanément.
+
+Chaque tag est publié dans une phrase **XDR** (*Transducer Measurement*), la
+phrase normalisée qui transporte des mesures quelconques :
+
+```
+$IIXDR,C,93.078,C,temperature,P,4.3,B,pression,H,12.865,P,niveau_cuve*59
+       |  |     |      |
+       |  |     |      +-- nom du capteur
+       |  |     +--------- unité
+       |  +--------------- valeur
+       +------------------ type de capteur
+```
+
+Les quadruplets sont regroupés au maximum sans dépasser les **82 octets** que
+la norme impose par phrase ; au-delà, une nouvelle phrase est émise. La somme
+de contrôle est le XOR de tous les caractères entre `$` et `*`.
+
+### Type de capteur
+
+Il est déduit de l'unité du tag :
+
+| Unité du tag | Type | Unité NMEA |
+|---|---|---|
+| `degC`, `°C`, `K`, `degF` | `C` température | `C`, `K`, `F` |
+| `bar`, `mbar`, `Pa`, `kPa` | `P` pression | `B`, `P` |
+| `%` | `H` taux | `P` |
+| `V` | `U` tension | `V` |
+| `A`, `mA` | `I` courant | `A` |
+| `Hz` | `F` fréquence | `H` |
+| `rpm`, `tr/min` | `T` tachymètre | `R` |
+| `m` | `D` distance | `M` |
+| `deg`, `°` | `A` angle | `D` |
+| `l/s`, `l/min` | `R` débit | `I` |
+| booléen | `S` contact | — (valeur 0 ou 1) |
+| autre | `G` générique | — |
+
+Pour imposer un type, ajouter `nmea_type:` (et éventuellement `nmea_unit:` ou
+`nmea_id:`) sur le tag. `nmea: false` l'exclut du flux.
+
+### Phrases libres
+
+En plus des XDR, on peut définir des phrases quelconques. Le corps s'écrit
+**sans** le `$` ni la somme de contrôle, ajoutés automatiquement. On peut y
+insérer `{nom_du_tag}`, `{time}` (hhmmss.ss UTC) et `{date}` (jjmmaa).
+
+**Depuis l'IHM** — le bouton *Phrases NMEA* ouvre un éditeur avec :
+
+* l'identifiant d'émetteur et la cadence ;
+* une zone de saisie, une phrase par ligne ;
+* la liste des variables disponibles, cliquables à recopier ;
+* un **aperçu en direct du flux réel** — phrases XDR incluses — avec la somme
+  de contrôle calculée et la longueur en octets ;
+* les lignes invalides marquées `!!` avec la raison.
+
+Une phrase qui ne peut pas être rendue est **refusée à l'enregistrement** :
+elle serait sinon silencieusement absente du flux. Les réglages sont
+enregistrés automatiquement dans `config.yaml` et appliqués immédiatement, sans
+redémarrage.
+
+**Depuis le fichier** — section `nmea.sentences` :
+
+```yaml
+nmea:
+  sentences:
+    - "GPRMC,{time},A,4807.038,N,00131.000,E,{vitesse},{cap},{date},,,A"
+    - "HCHDT,{cap},T"
+    - "IIMTW,{temperature},C"
+```
+
+donne :
+
+```
+$GPRMC,130039.00,A,4807.038,N,00131.000,E,12.5,187.4,070826,,,A*62
+$HCHDT,187.4,T*23
+$IIMTW,18.25,C*2D
+```
+
+Une phrase qui référence un tag inexistant est ignorée avec un message dans le
+journal — elle n'interrompt pas le flux. Le message n'est émis qu'une fois par
+phrase fautive, pas à chaque cycle.
+
+### Positions mobiles
+
+Une position n'est pas une valeur scalaire : elle n'a pas d'équivalent en
+Modbus, OPC UA, BACnet ni S7. C'est donc une notion **propre au NMEA**, définie
+dans `nmea.positions` ou via le bouton *Phrases NMEA* de l'IHM (section
+*Positions mobiles*, bouton *+ ajouter*).
+
+Chaque mobile se déplace tout seul et émet ses phrases de navigation :
+
+```yaml
+nmea:
+  positions:
+    - name: bateau
+      lat: 48.1173         # point de départ, degrés décimaux
+      lon: -1.6778
+      speed: 12.0          # nœuds
+      course: 90.0         # cap vrai en degrés (90 = plein est)
+      mode: line           # line | circle | random_walk | static
+      radius: 300.0        # mètres, pour le mode circle
+      altitude: 0.0        # mètres, reprise dans GGA
+      talker: GP           # émetteur de ces phrases
+      sentences: [GGA, RMC, VTG]
+```
+
+| Mode | Déplacement |
+|---|---|
+| `line` | ligne droite au cap et à la vitesse indiqués |
+| `circle` | cercle de `radius` mètres autour du point de départ, cap tangent |
+| `random_walk` | le cap dérive doucement, la vitesse reste constante |
+| `static` | immobile |
+
+Phrases de navigation disponibles : `GGA` (position et altitude), `RMC`
+(position, vitesse, cap, date), `VTG` (cap et vitesse sur le fond), `GLL`
+(position seule), `HDT` (cap vrai), `ZDA` (date et heure).
+
+Chaque mobile met aussi ses grandeurs à disposition des phrases libres :
+
+| Variable | Contenu |
+|---|---|
+| `{bateau_lat}` / `{bateau_lon}` | position au format NMEA (`ddmm.mmmm`) |
+| `{bateau_lat_dir}` / `{bateau_lon_dir}` | `N`/`S` et `E`/`W` |
+| `{bateau_lat_deg}` / `{bateau_lon_deg}` | position en degrés décimaux |
+| `{bateau_speed}` / `{bateau_speed_kmh}` | vitesse en nœuds / km/h |
+| `{bateau_course}` | cap vrai |
+| `{bateau_alt}` | altitude |
+
+Exemple de sortie pour un mobile à 60 nœuds cap 90 :
+
+```
+$GPGGA,073836.00,4807.0380,N,00140.6680,W,1,08,0.9,0.0,M,0.0,M,,*4B
+$GPRMC,073836.00,A,4807.0380,N,00140.6680,W,60.0,090.0,100826,,,A*7A
+$GPVTG,090.0,T,,M,60.0,N,111.1,K,A*32
+```
+
+> Modifier un mobile depuis l'IHM ne le remet pas au point de départ tant que
+> ses réglages sont inchangés : seules les modifications réelles réinitialisent
+> sa trajectoire.
+
+### Lire le flux
+
+```bash
+nc IP_DU_PC 10110
+```
+
+`interval_ms` fixe la cadence (1000 ms par défaut, soit 1 Hz) et `talker`
+l'identifiant d'émetteur des phrases XDR (`II` = instruments intégrés).
+
+## 9. Correspondance S7comm
 
 Le simulateur ouvre un serveur ISO-on-TCP (RFC1006) sur le port 102 et expose
 un bloc de données, **DB1** par défaut. L'organisation du DB est la suivante :
@@ -439,7 +610,7 @@ problème de son côté.
 > bits. C'est ce qui permet d'ajouter un booléen à chaud sans décaler les
 > valeurs numériques déjà placées.
 
-## 9. Correspondance Modbus
+## 10. Correspondance Modbus
 
 * Les booléens vont dans les **coils** (FC1 lecture / FC5 écriture) et sont
   recopiés dans les **discrete inputs** (FC2).
@@ -452,7 +623,7 @@ problème de son côté.
 
 `python main.py --list` affiche la table complète.
 
-## 10. Structure du projet
+## 11. Structure du projet
 
 | Fichier | Rôle |
 |---|---|
@@ -465,10 +636,11 @@ problème de son côté.
 | `simulator/opcua_sink.py` | serveur OPC UA |
 | `simulator/bacnet_sink.py` | serveur BACnet/IP |
 | `simulator/s7_sink.py` | serveur S7comm |
+| `simulator/nmea_sink.py` | serveur NMEA 0183 sur TCP |
 | `simulator/webui.py` | IHM web et API HTTP |
 | `test_client.py` | client de vérification Modbus + OPC UA |
 
-## 11. Et BACnet MS/TP ?
+## 12. Et BACnet MS/TP ?
 
 MS/TP (*Master-Slave / Token-Passing*) est la variante **série** de BACnet :
 elle circule sur une paire torsadée RS-485 à 9600–115200 bauds, pas sur
@@ -486,7 +658,7 @@ Si tu as l'adaptateur, l'ajout se fait dans `simulator/bacnet_sink.py` : il
 suffit de remplacer le `NetworkPortObject` IPv4 par un port MS/TP — les objets
 Analog Value / Binary Value et toute la logique restent identiques.
 
-## 12. Dépannage
+## 13. Dépannage
 
 | Symptôme | Cause probable |
 |---|---|
@@ -498,6 +670,8 @@ Analog Value / Binary Value et toute la logique restent identiques.
 | Le client S7 ne se connecte pas | port 102 déjà pris (un autre logiciel Siemens ?) → `--s7-port`, ou pare-feu TCP 102 |
 | `ISO : Invalid PDU received` côté client S7 | le correctif COTP n'est pas actif — vérifier que `patch_cotp_handshake()` s'exécute bien au démarrage du serveur S7 (§8) |
 | `plus de bit libre dans le DB S7` | augmenter `s7.bool_bytes` dans `config.yaml` |
+| Rien n'arrive sur le port NMEA | règle pare-feu TCP 10110 manquante ; le flux n'est émis que s'il y a au moins un client connecté |
+| Une phrase NMEA libre n'apparaît pas | elle référence un tag inexistant → voir le message dans le journal |
 | L'appareil distant ne voit rien | règle de pare-feu manquante (§3) |
 | Client OPC UA qui refuse l'endpoint | mettre l'IP réelle dans `opcua.host` au lieu de `0.0.0.0` |
 | Valeurs float incohérentes côté automate | inverser `word_order` (`big` ↔ `little`) |
