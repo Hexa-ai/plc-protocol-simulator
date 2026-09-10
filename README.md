@@ -1,4 +1,5 @@
 # Simulateur de valeurs fictives → Modbus / OPC UA / BACnet / S7 / NMEA 0183
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/47ad03b1-a486-4f28-8678-effaf84bee2d" />
 
 Génère des valeurs simulées (booléens, entiers, réels) selon des formes
 paramétrables — sinusoïde, rampe, triangle, créneau, aléatoire, séquence,
