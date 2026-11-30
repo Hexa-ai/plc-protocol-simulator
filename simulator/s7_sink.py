@@ -12,6 +12,7 @@ Tout est code en big-endian, comme sur un vrai automate S7.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import struct
 from typing import Any, Dict, List
@@ -19,7 +20,7 @@ from typing import Any, Dict, List
 try:
     import snap7
     from snap7.server import Server, ServerISOConnection
-    from snap7.type import Area, SrvArea
+    from snap7.type import SrvArea
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
         "python-snap7 est requis pour le serveur S7.\n"
@@ -164,7 +165,9 @@ class S7Sink(Sink):
         self.cfg = cfg
         self.server: Server | None = None
         self.db = bytearray(max(cfg.size, 32))
-        self._lock = None
+        # Verrou asyncio : toutes les sections critiques sont dans la boucle
+        # de events ; un threading.Lock ici figerait la boucle en cas de attente.
+        self._lock = asyncio.Lock()
         self._last: Dict[str, Any] = {}
         self._expected: Dict[str, Any] = {}
         self._tags: List[Tag] = []
@@ -230,7 +233,6 @@ class S7Sink(Sink):
         self.server.register_area(SrvArea.DB, self.cfg.db_number, self.db)
         self.server.host = self.cfg.host
         self.server.start(self.cfg.port)
-        self._lock = self.server.area_locks[(Area.DB, self.cfg.db_number)]
 
         log.info(
             "Serveur S7 en ecoute sur %s:%s (DB%s, %s octets, rack %s slot %s)",
@@ -263,7 +265,7 @@ class S7Sink(Sink):
                    if t.name not in self._last or self._last[t.name] != t.value]
         if not pending:
             return
-        with self._lock:
+        async with self._lock:
             for tag in pending:
                 try:
                     self._write(tag, tag.value)
@@ -275,7 +277,7 @@ class S7Sink(Sink):
     async def poll_writes(self) -> Dict[str, Any]:
         """Detecte les ecritures faites par un client S7."""
         changes: Dict[str, Any] = {}
-        with self._lock:
+        async with self._lock:
             for tag in self._tags:
                 if not tag.cfg.writable or tag.name not in self._expected:
                     continue
@@ -302,7 +304,7 @@ class S7Sink(Sink):
         cfg = tag.cfg
         if cfg.s7_offset is None:
             return
-        with self._lock:
+        async with self._lock:
             if cfg.is_bool:
                 self._used_bits.discard((cfg.s7_offset, cfg.s7_bit))
                 self.db[cfg.s7_offset] &= ~(1 << cfg.s7_bit) & 0xFF

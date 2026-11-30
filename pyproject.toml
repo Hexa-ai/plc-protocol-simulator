@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plc-protocol-simulator"
+version = "1.0.0"
+description = "Simulateur de valeurs fictives exposees en Modbus TCP, OPC UA, BACnet/IP, S7comm et NMEA 0183"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+modbus = ["pymodbus>=3.14,<4.0"]
+opcua = ["asyncua>=1.1.0"]
+bacnet = ["bacpypes3>=0.0.100"]
+s7 = ["python-snap7>=3.1.0"]
+dev = ["pytest>=8.0"]
+tout = [
+    "pymodbus>=3.14,<4.0",
+    "asyncua>=1.1.0",
+    "bacpypes3>=0.0.100",
+    "python-snap7>=3.1.0",
+]
+
+[tool.setuptools]
+packages = ["simulator"]
+
+[tool.setuptools.package-data]
+simulator = ["page.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

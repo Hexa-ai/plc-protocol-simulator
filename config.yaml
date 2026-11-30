@@ -44,10 +44,24 @@ s7:
   bool_bytes: 16
   rack: 0
   slot: 1
+nmea:
+  enabled: true
+  host: 0.0.0.0
+  port: 10110
+  interval_ms: 1000
+  talker: II
+  max_clients: 20
+  positions: []
+  sentences: []
 web:
   enabled: true
   host: 0.0.0.0
   port: 8080
+  auth_mode: basic
+  users:
+    admin: Atelier2026!
+  oauth: {}
+  audit_file: audit.log
 tags:
 - name: temperature
   dtype: float32
@@ -102,7 +116,7 @@ tags:
   dtype: bool
   generator:
     type: manual
-    value: false
+    value: true
   address: 0
   bacnet_instance: 1
   s7_offset: 0
@@ -111,7 +125,7 @@ tags:
   dtype: bool
   generator:
     type: manual
-    value: false
+    value: true
   address: 1
   bacnet_instance: 2
   s7_offset: 0
@@ -131,8 +145,16 @@ tags:
   dtype: bool
   generator:
     type: manual
-    value: false
+    value: true
   address: 2
   bacnet_instance: 3
   s7_offset: 0
   s7_bit: 2
+- name: Max
+  dtype: float32
+  generator:
+    type: constant
+    value: 20
+  address: 10
+  bacnet_instance: 6
+  s7_offset: 36

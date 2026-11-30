@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from . import generators
+from . import audit, generators
 from .config import (
     REGISTERS,
     AppConfig,
@@ -172,8 +172,16 @@ class Engine:
         self._pending: List[tuple] = []   # ('add'|'remove', Tag) a propager aux serveurs
         self._dirty = False               # une modification attend d'etre enregistree
         self._dirty_at = 0.0
+        self._erreurs_calcul: set = set()  # tags deja signales, pour ne pas
+                                           # repeter le meme traceback a chaque cycle
+        self._erreurs_sink: Dict[tuple, str] = {}  # (sink, action) -> dernier message
         self.last_saved: float = 0.0
         self.save_error: str = ""
+        # client OIDC shared entre les threads du serveur web
+        self.oauth = None
+        if cfg.web.enabled and cfg.web.auth_mode == "oauth":
+            from .oauth_client import OauthClient
+            self.oauth = OauthClient(cfg.web.oauth)
 
     AUTOSAVE_DELAY = 2.0    # secondes d'inactivite avant d'ecrire sur le disque
 
@@ -181,6 +189,15 @@ class Engine:
         """Signale un changement a enregistrer (ecriture differee et groupee)."""
         self._dirty = True
         self._dirty_at = time.monotonic()
+
+    def _signaler_erreur_sink(self, nom: str, action: str, exc: Exception) -> None:
+        """Journalise une erreur de sink une seule fois par message different :
+        un serveur qui echoue a chaque cycle ne doit pas remplir le journal."""
+        cle = (nom, action)
+        message = str(exc)
+        if self._erreurs_sink.get(cle) != message:
+            self._erreurs_sink[cle] = message
+            log.exception("Erreur de %s sur %s", action, nom)
 
     # -- ajout / suppression de variables ---------------------------------
     def add_tag(self, spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -357,12 +374,12 @@ class Engine:
     def set_value(self, name: str, value: Any, force: bool = True) -> Dict[str, Any]:
         """Ecrit une valeur. Si le tag est en mode ``manual`` la consigne du
         generateur est mise a jour ; sinon la valeur est forcee (override)."""
-        tag = self.by_name.get(name)
-        if tag is None:
-            raise KeyError(f"Tag inconnu : {name}")
-        value = coerce(tag.cfg.dtype, value)
-        manuel = False
         with self.lock:
+            tag = self.by_name.get(name)
+            if tag is None:
+                raise KeyError(f"Tag inconnu : {name}")
+            value = coerce(tag.cfg.dtype, value)
+            manuel = False
             if isinstance(tag.generator, generators.Manual):
                 manuel = tag.generator.value != value
                 tag.generator.set(value)
@@ -373,27 +390,30 @@ class Engine:
                 tag.forced = force
             tag.value = value
             tag.updated_at = time.time()
+            etat = tag.as_dict()
         # Seules les consignes manuelles sont persistees : un forcage est un
         # ecrasement temporaire, il ne doit pas modifier le fichier.
         if manuel:
             self.mark_dirty()
-        return tag.as_dict()
+        return etat
 
     def release(self, name: str) -> Dict[str, Any]:
         """Rend la main au generateur (annule un forcage)."""
-        tag = self.by_name.get(name)
-        if tag is None:
-            raise KeyError(f"Tag inconnu : {name}")
         with self.lock:
+            tag = self.by_name.get(name)
+            if tag is None:
+                raise KeyError(f"Tag inconnu : {name}")
             tag.forced = False
             tag.override = None
-        return tag.as_dict()
+            return tag.as_dict()
 
     def toggle(self, name: str) -> Dict[str, Any]:
-        tag = self.by_name.get(name)
-        if tag is None:
-            raise KeyError(f"Tag inconnu : {name}")
-        return self.set_value(name, not bool(tag.value))
+        with self.lock:
+            tag = self.by_name.get(name)
+            if tag is None:
+                raise KeyError(f"Tag inconnu : {name}")
+            valeur = not bool(tag.value)
+        return self.set_value(name, valeur)
 
     def snapshot(self) -> Dict[str, Any]:
         servers: Dict[str, Any] = {}
@@ -448,9 +468,11 @@ class Engine:
                         if tag is None or not tag.cfg.writable:
                             continue
                         log.info("Ecriture %s : %s = %s", sink.name, name, value)
+                        audit.tracer("reseau", sink.name, f"set {name} = {value}")
                         self.set_value(name, value)
-                except Exception:
-                    log.exception("Erreur de relecture sur %s", sink.name)
+                    self._erreurs_sink.pop((sink.name, "relecture"), None)
+                except Exception as exc:
+                    self._signaler_erreur_sink(sink.name, "relecture", exc)
 
             # 2) Calcul des valeurs
             ctx: Dict[str, Any] = {}
@@ -458,17 +480,25 @@ class Engine:
                 for tag in self.tags:
                     try:
                         ctx[tag.name] = tag.compute(t, dt, ctx)
-                    except Exception:
-                        log.exception("Erreur de calcul du tag %s", tag.name)
+                        self._erreurs_calcul = {c for c in self._erreurs_calcul
+                                                if c[0] != tag.name}
+                    except Exception as exc:
+                        # un tag qui echoue a chaque cycle ne doit pas remplir
+                        # le journal : on signale une fois, puis au changement
                         ctx[tag.name] = tag.value
+                        cle = (tag.name, str(exc))
+                        if cle not in self._erreurs_calcul:
+                            self._erreurs_calcul.add(cle)
+                            log.exception("Erreur de calcul du tag %s", tag.name)
                 self.cycles += 1
 
             # 3) Publication
             for sink in self.sinks:
                 try:
                     await sink.publish(self.tags)
-                except Exception:
-                    log.exception("Erreur de publication sur %s", sink.name)
+                    self._erreurs_sink.pop((sink.name, "publication"), None)
+                except Exception as exc:
+                    self._signaler_erreur_sink(sink.name, "publication", exc)
 
             # 4) Enregistrement differe : on attend une accalmie pour ecrire une
             #    seule fois si plusieurs modifications s'enchainent.

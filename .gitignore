@@ -184,3 +184,4 @@ cython_debug/
 #  Configuration locale de l'outil (chemins et commandes propres a la machine),
 #  a ne pas publier.
 .claude/
+audit.log
