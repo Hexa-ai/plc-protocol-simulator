@@ -75,11 +75,13 @@ Options utiles :
 | `--nmea-port 10111` | change le port NMEA |
 | `--scan-ms 100` | accélère le rafraîchissement |
 | `--no-modbus` / `--no-opcua` / `--no-bacnet` / `--no-s7` / `--no-nmea` / `--no-web` | désactive un serveur |
+| `--web-user nom:mdp` | ajoute un utilisateur pour l'IHM web (répetable) |
 | `-v` | logs détaillés |
 
 ## 3. Rendre les valeurs lisibles depuis un autre appareil
 
-Les serveurs écoutent sur `0.0.0.0`, donc sur toutes les cartes réseau. Il
+Les serveurs de terrain écoutent sur `0.0.0.0`, donc sur toutes les cartes
+réseau (l'IHM web, elle, écoute sur `127.0.0.1` par défaut — voir §5). Il
 reste à ouvrir le pare-feu Windows (PowerShell **en administrateur**) :
 
 ```powershell
@@ -187,9 +189,12 @@ Tout se passe dans `config.yaml`. Un tag minimal :
 
 ### Formules
 
-Le générateur `expression` évalue une formule Python à chaque cycle. Sont
-disponibles : `t` (secondes depuis le démarrage), `dt`, le module `math`, et
-**les tags déclarés plus haut dans le fichier** :
+Le générateur `expression` évalue une formule à chaque cycle dans un
+évaluateur sécurisé (arithmétique, comparaisons, booléens, appels de
+fonctions). Sont disponibles : `t` (secondes depuis le démarrage), `dt`, le
+module `math`, `random`, les fonctions usuelles (`abs`, `min`, `max`, `round`,
+`int`, `float`, `bool`, `pow`, `sum`, `len`), et **les tags déclarés plus haut
+dans le fichier**. Les attributs, indices et comprehensions sont refusés :
 
 ```yaml
 - name: temperature_f
@@ -204,6 +209,73 @@ disponibles : `t` (secondes depuis le démarrage), `dt`, le module `math`, et
 ## 5. IHM web
 
 `http://localhost:8080` — la table se rafraîchit toutes les 500 ms.
+
+Par défaut l'IHM écoute sur `127.0.0.1` uniquement. Elle est protégée par
+**authentification HTTP Basic** : le navigateur demande un utilisateur et un
+mot de passe, déclarés dans `config.yaml` :
+
+```yaml
+web:
+  enabled: true
+  host: 127.0.0.1        # 0.0.0.0 pour exposer sur le reseau
+  port: 8080
+  users:
+    admin: admin         # a changer !
+    technicien: motdepasse
+  audit_file: audit.log  # trace des actions de pilotage
+```
+
+- **Plusieurs utilisateurs** : chacun a son mot de passe ; le nom apparaît
+  dans l'audit. Liste vide = accès libre (réservé à un banc fermé) — le
+  simulateur le signale dans les logs si l'IHM est exposée sur le réseau.
+- **Audit** : chaque action de pilotage est tracée dans `audit.log` —
+  `date heure  utilisateur  origine  action`, par exemple
+  `2026-11-27 16:16:52  admin  192.168.1.10  set temperature = 55.5`.
+  Les écritures venues du terrain (Modbus, OPC UA, BACnet, S7) y figurent
+  aussi, avec l'origine `reseau` et le nom du protocole.
+- Ajout d'un utilisateur en ligne de commande :
+  `python main.py --web-user technicien:motdepasse` (répetable).
+
+> Le Basic transmet le mot de passe en clair sur le réseau : à n'utiliser que
+> sur un réseau de test, ou derrière un VPN / reverse-proxy TLS.
+
+### Authentification OAuth 2.0 (Keycloak, tout fournisseur OIDC)
+
+Pour brancher l'IHM sur un annuaire d'entreprise, changez le mode :
+
+```yaml
+web:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
+  auth_mode: oauth            # basic | oauth | aucune
+  oauth:
+    issuer_url: https://keycloak.exemple.fr/realms/atelier
+    client_id: simulateur
+    client_secret: <secret du client>
+    redirect_uri: http://pc-atelier:8080/callback
+    scopes: openid email profile    # optionnel
+  audit_file: audit.log
+```
+
+Côté Keycloak : creez un client `simulateur` de type **OpenID Connect**,
+`Client authentication: on` (confidentiel, flux authorization code), et
+declarez le `redirect_uri` exact dans *Valid redirect URIs*. Les roles et
+utilisateurs sont ceux du realm ; le nom connecte (`preferred_username`)
+apparait dans l'audit.
+
+Comment ça marche : le simulateur embarque un client OIDC minimal (stdlib,
+aucune dependance). `/login` redirige vers la page de connexion Keycloak,
+`/callback` recoit le code, l'echange en direct (TLS) contre un id_token et
+ouvre une session de 8 h dans un cookie `HttpOnly`. `/logout` ferme la
+session. En mode `oauth`, le Basic est ignore ; les clients PLC (Modbus, OPC
+UA, S7, BACnet, NMEA) ne sont pas concernes par l'auth web.
+
+> Le TLS entre le simulateur et Keycloak utilise les certificats systeme :
+> pour un Keycloak a certificat interne, lancez Python avec
+> `SSL_CERT_FILE=/chemin/ca.pem`. Pour exposer l'IHM en HTTPS, mettez un
+> reverse-proxy TLS (nginx, oauth2-proxy) devant — le `redirect_uri` doit
+> alors etre en `https://`.
 
 En haut de page, un bandeau rappelle les **points de connexion des cinq
 serveurs** (adresse, port, unit id / device id / DB), calculés avec le nom
@@ -633,13 +705,21 @@ problème de son côté.
 | `simulator/generators.py` | toutes les formes de signal |
 | `simulator/config.py` | chargement YAML, adressage, encodage registres |
 | `simulator/engine.py` | boucle de calcul, forçages, ajout/suppression |
+| `simulator/safe_eval.py` | évaluation sécurisée des formules (remplace `eval`) |
+| `simulator/audit.py` | fil d'audit des actions de pilotage |
+| `simulator/oauth_client.py` | client OIDC embarqué (Keycloak…) pour l'IHM |
 | `simulator/modbus_sink.py` | serveur Modbus TCP |
 | `simulator/opcua_sink.py` | serveur OPC UA |
 | `simulator/bacnet_sink.py` | serveur BACnet/IP |
 | `simulator/s7_sink.py` | serveur S7comm |
 | `simulator/nmea_sink.py` | serveur NMEA 0183 sur TCP |
 | `simulator/webui.py` | IHM web et API HTTP |
+| `simulator/page.html` | page de l'IHM (chargée par `webui.py`) |
+| `tests/` | suite pytest (encodages, moteur, générateurs, NMEA, IHM) |
 | `test_client.py` | client de vérification Modbus + OPC UA |
+
+Les tests se lancent avec `python -m pytest` (nécessite `pytest`, et
+PyYAML ; les bibliothèques des protocoles ne sont pas requises).
 
 ## 12. Et BACnet MS/TP ?
 
@@ -675,5 +755,7 @@ Analog Value / Binary Value et toute la logique restent identiques.
 | Une phrase NMEA libre n'apparaît pas | elle référence un tag inexistant → voir le message dans le journal |
 | L'appareil distant ne voit rien | règle de pare-feu manquante (§3) |
 | Client OPC UA qui refuse l'endpoint | mettre l'IP réelle dans `opcua.host` au lieu de `0.0.0.0` |
+| IHM inaccessible depuis un autre poste | `web.host` vaut `127.0.0.1` (défaut) → mettre `0.0.0.0` et ouvrir le pare-feu TCP 8080 |
+| IHM en mode oauth : erreur sur `/callback` | `redirect_uri` du client Keycloak différent de celui de `config.yaml` (à caractère près), ou certificat Keycloak inconnu → `SSL_CERT_FILE` |
 | Valeurs float incohérentes côté automate | inverser `word_order` (`big` ↔ `little`) |
 

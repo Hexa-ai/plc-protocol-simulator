@@ -309,16 +309,11 @@ class Expression(Generator):
     nom des tags declares AVANT celui-ci. Exemple : ``temperature * 1.8 + 32``
     """
 
-    _SAFE = {
-        "abs": abs, "min": min, "max": max, "round": round, "int": int,
-        "float": float, "bool": bool, "pow": pow, "sum": sum, "len": len,
-    }
-
     def compute(self, t, dt, ctx):
-        expr = self.p("expr", "0")
+        from .safe_eval import safe_eval
         env = {"math": math, "t": t, "dt": dt, "random": random}
         env.update(ctx)
-        return eval(expr, {"__builtins__": self._SAFE}, env)  # noqa: S307 - config de confiance
+        return safe_eval(self.p("expr", "0"), env)
 
 
 # --------------------------------------------------------------------------

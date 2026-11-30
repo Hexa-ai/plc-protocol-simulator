@@ -14,6 +14,9 @@ import logging
 import socket
 import sys
 
+import yaml
+
+from simulator import audit
 from simulator.config import load_config
 from simulator.engine import Engine
 from simulator.webui import start_web
@@ -36,8 +39,12 @@ def local_ips() -> list[str]:
     return sorted(ips)
 
 
-def print_mapping(cfg, engine=None) -> None:
-    from simulator.s7_sink import s7_address
+def print_mapping(cfg) -> None:
+    try:
+        from simulator.s7_sink import s7_address
+    except (ImportError, SystemExit):   # le serveur S7 est optionnel (python-snap7)
+        def s7_address(tag, db_number):
+            return f"DB{db_number}.{tag.s7_offset}"
 
     print()
     print(f"{'TAG':<24} {'TYPE':<9} {'MODBUS':<22} {'S7':<16} {'BACNET':<12} GENERATEUR")
@@ -75,17 +82,21 @@ def print_mapping(cfg, engine=None) -> None:
 
 async def run(args) -> int:
     cfg = load_config(args.config)
+    audit.init(cfg.web.audit_file)
 
     if args.scan_ms:
         cfg.scan_ms = args.scan_ms
     if args.host:
-        cfg.modbus.host = cfg.opcua.host = cfg.web.host = args.host
+        cfg.modbus.host = cfg.opcua.host = args.host
     if args.modbus_port:
         cfg.modbus.port = args.modbus_port
     if args.opcua_port:
         cfg.opcua.port = args.opcua_port
     if args.web_port:
         cfg.web.port = args.web_port
+    for entree in args.web_user or []:
+        nom, _, mot_de_passe = entree.partition(":")
+        cfg.web.users[nom.strip()] = mot_de_passe
     if args.bacnet_port:
         cfg.bacnet.port = args.bacnet_port
     if args.bacnet_host:
@@ -140,8 +151,14 @@ async def run(args) -> int:
             return 1
 
     httpd = start_web(engine, cfg.web.host, cfg.web.port) if cfg.web.enabled else None
+    if httpd and cfg.web.host not in ("127.0.0.1", "localhost") \
+            and cfg.web.auth_mode == "basic" and not cfg.web.users:
+        logging.warning(
+            "IHM web exposee sur %s sans utilisateur : "
+            "declarez web.users ou passez web.auth_mode a 'oauth'", cfg.web.host,
+        )
 
-    print_mapping(cfg, engine)
+    print_mapping(cfg)
     bn = next((s for s in engine.sinks if s.name == "bacnet"), None)
     bacnet_info = bn.describe() if bn else {}
     ips = local_ips() or ["<ip-de-cette-machine>"]
@@ -169,11 +186,14 @@ async def run(args) -> int:
               "pour ecouter partout")
     print("\nCtrl+C pour arreter.\n")
 
+    tache = asyncio.create_task(engine.run())
     try:
-        await engine.run()
+        await tache
     except asyncio.CancelledError:
         pass
     finally:
+        engine.stop()
+        tache.cancel()
         if httpd:
             httpd.shutdown()
         for sink in engine.sinks:
@@ -184,7 +204,8 @@ async def run(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description="Simulateur de donnees Modbus TCP / OPC UA")
     p.add_argument("-c", "--config", default="config.yaml", help="fichier de configuration YAML")
-    p.add_argument("--host", help="interface d'ecoute (defaut 0.0.0.0 = toutes)")
+    p.add_argument("--host", help="interface d'ecoute des serveurs (defaut 0.0.0.0 ; "
+                                  "l'IHM reste locale, web.host dans config.yaml)")
     p.add_argument("--modbus-port", type=int)
     p.add_argument("--opcua-port", type=int)
     p.add_argument("--bacnet-port", type=int)
@@ -192,6 +213,8 @@ def main() -> int:
     p.add_argument("--s7-port", type=int)
     p.add_argument("--nmea-port", type=int)
     p.add_argument("--web-port", type=int)
+    p.add_argument("--web-user", action="append", metavar="NOM:MOTDEPASSE",
+                   help="ajoute un utilisateur de l'IHM (repetable)")
     p.add_argument("--scan-ms", type=int, help="periode de rafraichissement en ms")
     p.add_argument("--no-modbus", action="store_true")
     p.add_argument("--no-opcua", action="store_true")
@@ -217,7 +240,7 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nArret demande.")
         return 0
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, yaml.YAMLError) as exc:
         print(f"Erreur de configuration : {exc}", file=sys.stderr)
         return 2
 

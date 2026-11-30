@@ -125,7 +125,7 @@ class OpcuaSink(Sink):
         }
 
     async def publish(self, tags: List[Tag]) -> None:
-        for tag in self._tags:
+        for tag in list(self._tags):
             value = tag.value
             if tag.name in self._last and self._last[tag.name] == value:
                 continue
@@ -133,13 +133,17 @@ class OpcuaSink(Sink):
             try:
                 await node.write_value(ua.DataValue(ua.Variant(value, vtype)))
                 self._last[tag.name] = value
-                self._expected[tag.name] = await node.read_value()
+                # Pas de relecture : l'ecriture a reussi, toute divergence
+                # constatee ensuite provient d'un client et sera captee par
+                # poll_writes. Un read_value par tag a chaque changement
+                # diviserait le debit de la boucle par deux.
+                self._expected[tag.name] = value
             except Exception:
                 log.exception("Ecriture OPC UA impossible pour %s", tag.name)
 
     async def poll_writes(self) -> Dict[str, Any]:
         changes: Dict[str, Any] = {}
-        for tag in self._tags:
+        for tag in list(self._tags):
             if not tag.cfg.writable:
                 continue
             node, _ = self.nodes.get(tag.name, (None, None))

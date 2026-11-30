@@ -186,8 +186,22 @@ class NmeaConfig:
 @dataclass
 class WebConfig:
     enabled: bool = True
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"   # l'IHM est locale par defaut ; l'ouvrir sur le
+                              # reseau avec web.host en ayant active l'auth
     port: int = 8080
+    auth_mode: str = "basic"  # basic = utilisateurs ci-dessous ;
+                              # oauth = fournisseur OIDC (Keycloak...) ;
+                              # aucune = acces libre (bench ferme)
+    users: Dict[str, str] = field(default_factory=dict)   # mode basic
+    oauth: Dict[str, Any] = field(default_factory=dict)   # mode oauth :
+                              # issuer_url, client_id, client_secret,
+                              # redirect_uri, scopes (optionnel)
+    audit_file: str = "audit.log"   # trace des actions de pilotage
+
+    def __post_init__(self):
+        if self.auth_mode not in ("basic", "oauth", "aucune"):
+            raise ValueError(
+                "web.auth_mode doit etre 'basic', 'oauth' ou 'aucune'")
 
 
 @dataclass
@@ -332,6 +346,9 @@ def load_config(path: str) -> AppConfig:
         nmea=_section(raw, "nmea", NmeaConfig),
         web=_section(raw, "web", WebConfig),
     )
+    if cfg.web.enabled and cfg.web.auth_mode == "oauth":
+        from .oauth_client import OauthClient
+        OauthClient(cfg.web.oauth)      # leve ValueError si la config est incomplete
     allocate_addresses(cfg.tags)
     return cfg
 

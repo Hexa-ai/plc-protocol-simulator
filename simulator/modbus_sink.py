@@ -118,7 +118,7 @@ class ModbusSink(Sink):
 
     async def publish(self, tags: List[Tag]) -> None:
         order = self.cfg.word_order
-        for tag in self._tags:
+        for tag in list(self._tags):
             value = tag.value
             if tag.name in self._last and self._last[tag.name] == value:
                 continue
@@ -146,7 +146,7 @@ class ModbusSink(Sink):
         """Detecte les ecritures faites par un client (FC 5/6/15/16)."""
         changes: Dict[str, Any] = {}
         order = self.cfg.word_order
-        for tag in self._tags:
+        for tag in list(self._tags):
             if not tag.cfg.writable or tag.name not in self._expected:
                 continue
             addr = tag.cfg.address

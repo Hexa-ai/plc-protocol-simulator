@@ -169,7 +169,7 @@ class BacnetSink(Sink):
         )
 
     async def publish(self, tags: List[Tag]) -> None:
-        for tag in self._tags:
+        for tag in list(self._tags):
             value = tag.value
             if tag.name in self._last and self._last[tag.name] == value:
                 continue
@@ -195,7 +195,7 @@ class BacnetSink(Sink):
     async def poll_writes(self) -> Dict[str, Any]:
         """Detecte les WriteProperty faits par un client BACnet."""
         changes: Dict[str, Any] = {}
-        for tag in self._tags:
+        for tag in list(self._tags):
             if not tag.cfg.writable or tag.name not in self._expected:
                 continue
             try:

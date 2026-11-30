@@ -128,22 +128,27 @@ class NmeaSink(Sink):
                      adresse, len(self._clients))
 
     # -- construction des phrases -----------------------------------------
-    def build(self, tags: List[Tag]) -> List[str]:
-        return self.build_xdr(tags) + self.build_nav() + self.build_custom(tags)
+    def build(self, tags: List[Tag], talker: str | None = None,
+              positions: List[Position] | None = None) -> List[str]:
+        talker = talker or self.cfg.talker
+        positions = self.positions if positions is None else positions
+        return (self.build_xdr(tags, talker)
+                + self.build_nav(positions) + self.build_custom(tags))
 
-    def build_nav(self, avancer: bool = True) -> List[str]:
+    def build_nav(self, positions: List[Position] | None = None,
+                  avancer: bool = True) -> List[str]:
         """Phrases de navigation des mobiles simules."""
         phrases = []
-        for mobile in self.positions:
+        for mobile in (self.positions if positions is None else positions):
             if avancer:
                 mobile.update()
             for corps in mobile.bodies():
                 phrases.append(sentence(corps))
         return phrases
 
-    def build_xdr(self, tags: List[Tag]) -> List[str]:
+    def build_xdr(self, tags: List[Tag], talker: str | None = None) -> List[str]:
         phrases: List[str] = []
-        prefixe = f"{self.cfg.talker.upper()[:2]}XDR"
+        prefixe = f"{(talker or self.cfg.talker).upper()[:2]}XDR"
 
         groupes = []
         for tag in tags:
@@ -222,22 +227,18 @@ class NmeaSink(Sink):
     def preview(self, tags: List[Tag], modeles: List[str] | None = None,
                 talker: str | None = None,
                 positions: List[Position] | None = None) -> Dict[str, Any]:
-        """Rend les phrases pour verification, sans rien emettre ni modifier."""
-        anciens_talker = self.cfg.talker
-        anciens_mobiles = self.positions
-        if talker:
-            self.cfg.talker = talker
-        if positions is not None:
-            self.positions = positions
-        try:
-            xdr = [p.rstrip("\r\n") for p in self.build_xdr(tags)]
-            # avancer=False : l'apercu ne fait pas progresser les mobiles en service
-            nav = [p.rstrip("\r\n") for p in self.build_nav(avancer=False)]
-            valeurs = self.variables(tags)
-            mobiles = [m.as_dict() for m in self.positions]
-        finally:
-            self.cfg.talker = anciens_talker
-            self.positions = anciens_mobiles
+        """Rend les phrases pour verification, sans rien emettre ni modifier.
+
+        Les reglages en attente (talker, mobiles) sont passees en parametres
+        aux constructeurs : l'etat du serveur n'est jamais modifie, meme si
+        l'emission tourne pendant l'apercu.
+        """
+        mobiles = self.positions if positions is None else positions
+        xdr = [p.rstrip("\r\n") for p in self.build_xdr(tags, talker)]
+        # avancer=False : l'apercu ne fait pas progresser les mobiles en service
+        nav = [p.rstrip("\r\n") for p in self.build_nav(mobiles, avancer=False)]
+        valeurs = self.variables(tags)
+        etat_mobiles = [m.as_dict() for m in mobiles]
         libres = []
         for modele in (self.cfg.sentences if modeles is None else modeles):
             if not (modele or "").strip():
@@ -252,7 +253,7 @@ class NmeaSink(Sink):
         return {
             "xdr": xdr,
             "nav": nav,
-            "positions": mobiles,
+            "positions": etat_mobiles,
             "libres": libres,
             "variables": sorted(valeurs),
             "max_octets": MAX_SENTENCE,
@@ -267,7 +268,7 @@ class NmeaSink(Sink):
         if not self._clients:
             return
 
-        donnees = "".join(self.build(self._tags)).encode("ascii", "replace")
+        donnees = "".join(self.build(list(self._tags))).encode("ascii", "replace")
         if not donnees:
             return
 
